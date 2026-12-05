@@ -1,0 +1,17 @@
+../Core/Src/specgate.c:155:24:rnd_u32	0	static
+../Core/Src/specgate.c:163:21:rnd_01	8	static
+../Core/Src/specgate.c:169:14:lfo_frame	0	static
+../Core/Src/specgate.c:180:14:kth_largest	16	static
+../Core/Src/specgate.c:204:13:cfft	56	static
+../Core/Src/specgate.c:240:13:rfft_forward	24	static
+../Core/Src/specgate.c:262:13:rfft_inverse	24	static
+../Core/Src/specgate.c:285:13:specgate_init	24	static
+../Core/Src/specgate.c:310:13:frame_analyse	8	static
+../Core/Src/specgate.c:317:13:frame_synthesise	16	static
+../Core/Src/specgate.c:341:13:bins_warble	48	static
+../Core/Src/specgate.c:458:13:bins_simple	24	static
+../Core/Src/specgate.c:497:13:cycle_counter_start	0	static
+../Core/Src/specgate.c:506:12:push_sample	32	static
+../Core/Src/specgate.c:521:20:frame_done	0	static
+../Core/Src/specgate.c:527:7:fx_specgate	24	static
+../Core/Src/specgate.c:540:7:fx_specgate_simple	32	static

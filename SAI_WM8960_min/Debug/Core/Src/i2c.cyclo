@@ -1,0 +1,4 @@
+../Core/Src/i2c.c:8:6:HAL_I2C_MspInit	2
+../Core/Src/i2c.c:27:13:i2c_bus_recover	3
+../Core/Src/i2c.c:49:6:i2c_init	1
+../Core/Src/i2c.c:65:6:i2c_reset	1

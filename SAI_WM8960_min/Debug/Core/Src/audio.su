@@ -1,0 +1,13 @@
+../Drivers/CMSIS/Include/core_cm4.h:1684:22:__NVIC_EnableIRQ	16	static,ignoring_inline_asm
+../Drivers/CMSIS/Include/core_cm4.h:1814:22:__NVIC_SetPriority	16	static
+../Core/Src/audio.c:148:21:s24_to_float	24	static
+../Core/Src/audio.c:157:23:float_to_s24	16	static
+../Core/Src/audio.c:173:14:simple_gate_example	16	static
+../Core/Src/audio.c:182:13:audio_process	40	static
+../Core/Src/audio.c:209:13:clocks_init	4	static
+../Core/Src/audio.c:237:13:gpio_init	4	static
+../Core/Src/audio.c:279:13:sai_block_init	24	static
+../Core/Src/audio.c:324:13:dma_stream_init	24	static
+../Core/Src/audio.c:351:6:audio_init	16	static
+../Core/Src/audio.c:372:6:audio_start	4	static
+../Core/Src/audio.c:400:6:DMA2_Stream1_IRQHandler	16	static

@@ -1,0 +1,19 @@
+INFO: [VRFC 10-163] Analyzing VHDL file "/home/owen/Programming/_VHDL/DiffVox_FPGA/rtl/coef_map_pkg.vhd" into library work
+INFO: [VRFC 10-163] Analyzing VHDL file "/home/owen/Programming/_VHDL/DiffVox_FPGA/rtl/uart_rx.vhd" into library work
+INFO: [VRFC 10-3107] analyzing entity 'uart_rx'
+INFO: [VRFC 10-163] Analyzing VHDL file "/home/owen/Programming/_VHDL/DiffVox_FPGA/rtl/uart_tx.vhd" into library work
+INFO: [VRFC 10-3107] analyzing entity 'uart_tx'
+INFO: [VRFC 10-163] Analyzing VHDL file "/home/owen/Programming/_VHDL/DiffVox_FPGA/rtl/coef_ram.vhd" into library work
+INFO: [VRFC 10-3107] analyzing entity 'coef_ram'
+INFO: [VRFC 10-163] Analyzing VHDL file "/home/owen/Programming/_VHDL/DiffVox_FPGA/rtl/coef_loader.vhd" into library work
+INFO: [VRFC 10-3107] analyzing entity 'coef_loader'
+INFO: [VRFC 10-163] Analyzing VHDL file "/home/owen/Programming/_VHDL/DiffVox_FPGA/rtl/biquad_cascade.vhd" into library work
+INFO: [VRFC 10-3107] analyzing entity 'biquad_cascade'
+INFO: [VRFC 10-163] Analyzing VHDL file "/home/owen/Programming/_VHDL/DiffVox_FPGA/rtl/diffvox_core.vhd" into library work
+INFO: [VRFC 10-3107] analyzing entity 'diffvox_core'
+INFO: [VRFC 10-163] Analyzing VHDL file "/home/owen/Programming/_VHDL/DiffVox_FPGA/rtl/i2s2_pmod.vhd" into library work
+INFO: [VRFC 10-3107] analyzing entity 'i2s2_pmod'
+INFO: [VRFC 10-163] Analyzing VHDL file "/home/owen/Programming/_VHDL/DiffVox_FPGA/rtl/diffvox_top.vhd" into library work
+INFO: [VRFC 10-3107] analyzing entity 'diffvox_top'
+INFO: [VRFC 10-163] Analyzing VHDL file "/home/owen/Programming/_VHDL/DiffVox_FPGA/tb/tb_diffvox_top.vhd" into library work
+INFO: [VRFC 10-3107] analyzing entity 'tb_diffvox_top'

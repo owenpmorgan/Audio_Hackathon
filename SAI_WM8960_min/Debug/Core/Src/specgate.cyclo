@@ -1,0 +1,17 @@
+../Core/Src/specgate.c:155:24:rnd_u32	1
+../Core/Src/specgate.c:163:21:rnd_01	1
+../Core/Src/specgate.c:169:14:lfo_frame	3
+../Core/Src/specgate.c:180:14:kth_largest	12
+../Core/Src/specgate.c:204:13:cfft	9
+../Core/Src/specgate.c:240:13:rfft_forward	3
+../Core/Src/specgate.c:262:13:rfft_inverse	3
+../Core/Src/specgate.c:285:13:specgate_init	5
+../Core/Src/specgate.c:310:13:frame_analyse	1
+../Core/Src/specgate.c:317:13:frame_synthesise	4
+../Core/Src/specgate.c:341:13:bins_warble	14
+../Core/Src/specgate.c:458:13:bins_simple	5
+../Core/Src/specgate.c:497:13:cycle_counter_start	1
+../Core/Src/specgate.c:506:12:push_sample	3
+../Core/Src/specgate.c:521:20:frame_done	2
+../Core/Src/specgate.c:527:7:fx_specgate	2
+../Core/Src/specgate.c:540:7:fx_specgate_simple	2

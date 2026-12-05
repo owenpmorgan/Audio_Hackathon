@@ -1,0 +1,2 @@
+../Core/Src/wm8960.c:58:26:write_reg	32	static
+../Core/Src/wm8960.c:64:19:wm8960_init	32	static

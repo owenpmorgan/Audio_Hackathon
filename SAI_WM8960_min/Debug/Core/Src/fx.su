@@ -1,0 +1,8 @@
+../Core/Src/fx.c:39:14:lfo	24	static
+../Core/Src/fx.c:55:7:fx_gain	16	static
+../Core/Src/fx.c:67:14:tanh_approx	24	static
+../Core/Src/fx.c:80:7:fx_softclip	24	static
+../Core/Src/fx.c:91:7:fx_tremolo	32	static
+../Core/Src/fx.c:119:7:fx_wah	40	static
+../Core/Src/fx.c:147:7:fx_echo	40	static
+../Core/Src/fx.c:187:7:fx_chorus	56	static

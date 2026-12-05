@@ -1,0 +1,5 @@
+../Core/Src/eq.c:43:6:biquad_design	9
+../Core/Src/eq.c:119:7:biquad_process	1
+../Core/Src/eq.c:140:6:eq_init	1
+../Core/Src/eq.c:147:6:eq_set_band	3
+../Core/Src/eq.c:163:7:fx_eq	2
