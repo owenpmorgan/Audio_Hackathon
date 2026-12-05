@@ -217,10 +217,12 @@ model/peq_model.c          bit-exact C model of the PEQ + float reference
 rtl/coef_map_pkg.vhd       GENERATED word map
 rtl/uart_rx.vhd, uart_tx.vhd, coef_loader.vhd, coef_ram.vhd, biquad_cascade.vhd, diffvox_core.vhd
 rtl/i2s2_pmod.vhd          Pmod I2S2 master + clock crossing
+rtl/biquad_fixed.vhd       one biquad set by generics (HP/LP/PK/LS/HS/THRU), standalone, for trying in other designs
 rtl/diffvox_top.vhd        Arty A7 top level
 rtl/diffvox_top_arty.xdc   Arty A7-35T pins (from Digilent's Arty-A7-35-Master.xdc)
 tb/tb_diffvox_core.vhd     UART frame + audio, compared with the C model
 tb/tb_diffvox_top.vhd      whole top level with Pmod ADC/DAC models
+tb/tb_biquad_fixed.vhd     THRU exact, HP 200 Hz blocks DC and passes 1 kHz (sim/run_biquad_fixed.sh)
 sim/run_xsim.sh            regenerate test data and simulate the core
 sim/run_top.sh             simulate the top level
 synth/synth_check.tcl      size/timing check for xc7a35ticsg324-1L (core only)
