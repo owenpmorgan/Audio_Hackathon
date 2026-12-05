@@ -5,7 +5,12 @@
 -- DAC model: an I2S slave capturing what the FPGA sends.
 -- No coefficient frame is sent, so the PEQ is in its power-up passthrough state and the
 -- output must be exactly the LEFT input, on both channels, after a fixed delay.
--- This checks the clocks, the I2S bit timing, the clock crossing and the latency.
+-- This checks the I2S bit timing, the clock crossing and the latency.
+--
+-- It wires i2s2_pmod and diffvox_core exactly as diffvox_top does, but drives the
+-- 11.2896 MHz audio clock from the testbench instead of the MMCM: Vivado's MMCM model
+-- simulates its ~1 GHz internals and is far too slow for milliseconds of audio. The MMCM
+-- settings are checked by the real build (synth/build.tcl).
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -17,13 +22,18 @@ end entity;
 architecture sim of tb_diffvox_top is
     constant N_FRAMES : natural := 60;
 
+    constant MCLK_HALF : time := 44289 ps;                      -- 11.2896 MHz
+
     signal clk      : std_logic := '0';
-    signal resetn   : std_logic := '0';
-    signal da_mclk, da_lrck, da_sclk, da_sdin : std_logic;
-    signal ad_mclk, ad_lrck, ad_sclk          : std_logic;
+    signal mclk     : std_logic := '0';
+    signal rst      : std_logic := '1';
+    signal da_lrck, da_sclk, da_sdin : std_logic;
+    signal ad_lrck, ad_sclk          : std_logic;
     signal ad_sdout : std_logic := '0';
-    signal led      : std_logic_vector(15 downto 0);
     signal uart_out : std_logic;
+    signal sample_tick, out_valid    : std_logic;
+    signal audio_in, out_l, out_r    : signed(23 downto 0);
+    signal frames_ok : unsigned(15 downto 0);
     signal done     : boolean := false;
 
     type smp_arr is array (0 to 255) of integer;
@@ -40,14 +50,24 @@ architecture sim of tb_diffvox_top is
         return to_integer(signed(v(23 downto 0)));
     end function;
 begin
-    clk <= not clk after 5 ns when not done;
+    clk  <= not clk  after 5 ns      when not done;
+    mclk <= not mclk after MCLK_HALF when not done;
 
-    dut : entity work.diffvox_top
+    -- the same wiring as diffvox_top
+    u_i2s : entity work.i2s2_pmod
         port map (
-            CLK100MHZ => clk, CPU_RESETN => resetn, UART_TXD_IN => '1', UART_RXD_OUT => uart_out,
-            DA_MCLK => da_mclk, DA_LRCK => da_lrck, DA_SCLK => da_sclk, DA_SDIN => da_sdin,
-            AD_MCLK => ad_mclk, AD_LRCK => ad_lrck, AD_SCLK => ad_sclk, AD_SDOUT => ad_sdout,
-            LED => led);
+            mclk => mclk, mclk_rst => rst,
+            da_lrck => da_lrck, da_sclk => da_sclk, da_sdin => da_sdin,
+            ad_lrck => ad_lrck, ad_sclk => ad_sclk, ad_sdout => ad_sdout,
+            clk => clk, rst => rst,
+            sample_tick => sample_tick, audio_in => audio_in,
+            out_valid => out_valid, audio_out_l => out_l, audio_out_r => out_r);
+
+    u_core : entity work.diffvox_core
+        port map (
+            clk => clk, rst => rst, uart_rx_i => '1', uart_tx_o => uart_out,
+            sample_tick => sample_tick, audio_in => audio_in, out_valid => out_valid,
+            audio_out_l => out_l, audio_out_r => out_r, frames_ok => frames_ok);
 
     -- ADC: I2S slave. Counts SCLK rising edges since LRCK changed (edge 0 = slot 0) and
     -- drives the next slot's bit on each falling edge, so the MSB is there for edge 1.
@@ -113,7 +133,7 @@ begin
     begin
         wait for 5 ms;
         if not done then
-            report "TIMEOUT: locked=" & std_logic'image(led(15)) & " frames sent=" & integer'image(n_sent)
+            report "TIMEOUT: frames sent=" & integer'image(n_sent)
                  & " received=" & integer'image(n_got) severity failure;
         end if;
         wait;
@@ -123,11 +143,10 @@ begin
         variable lat, errs : integer;
     begin
         wait for 200 ns;
-        resetn <= '1';
+        rst <= '0';
         wait until n_got = N_FRAMES;
         wait for 1 us;
 
-        assert led(15) = '1' report "MMCM not locked" severity error;
 
         -- find the latency: the first non-zero output must be some earlier input
         lat := -1;

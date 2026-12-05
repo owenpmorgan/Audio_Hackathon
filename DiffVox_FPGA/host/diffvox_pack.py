@@ -264,7 +264,7 @@ def emit_vhdl(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("params", nargs="?", help="JSON file of DiffVox parameters (physical units)")
-    ap.add_argument("--port", help="serial port to send to, e.g. /dev/ttyUSB1")
+    ap.add_argument("--port", help="serial port to send to, e.g. /dev/ttyUSB1 (Arty plugged into the Pi by USB)")
     ap.add_argument("--baud", type=int, default=921600)
     ap.add_argument("--bin", help="write the raw frame here")
     ap.add_argument("--hex", help="write the frame as one hex byte per line (testbench input)")

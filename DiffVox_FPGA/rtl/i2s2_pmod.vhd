@@ -21,7 +21,7 @@
 --   in:  once per frame the left ADC sample goes to the core with a one-clk sample_tick.
 --        DiffVox is mono in, so only the left input is used.
 --   out: each core result is queued and starts playing at the next frame.
--- Total latency in to out: about 2 samples (45 us).
+-- Total latency in to out: 3 samples (68 us), measured in tb_diffvox_top.
 
 library ieee;
 use ieee.std_logic_1164.all;

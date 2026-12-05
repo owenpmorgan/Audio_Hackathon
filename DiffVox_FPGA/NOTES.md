@@ -1,13 +1,13 @@
 # DiffVox on FPGA - project notes
 
 The DiffVox vocal effects chain (Yu et al., DAFx25, [SonyResearch/diffvox](https://github.com/SonyResearch/diffvox),
-MIT) as fixed-point VHDL on the Nexys A7-100T (Artix-7 XC7A100T). Hackathon project.
+MIT) as fixed-point VHDL on a Digilent Arty A7-35T (Artix-7 XC7A35TICSG324-1L). Hackathon project.
 
 ## System
 
 ```
- Raspberry Pi                                        Nexys A7-100T
- ------------                                        -------------
+ Raspberry Pi                                        Arty A7-35T
+ ------------                                        -----------
  regression model -> DiffVox params                  uart_rx -> coef_loader -> coef_ram (2 banks)
  diffvox_pack.py  -> coefficients -> frame --UART--> (ACK/NAK back on uart_tx)        |
  I2C: WM8960 / codec setup (no I2C in the FPGA)                                       v
@@ -34,9 +34,9 @@ MIT) as fixed-point VHDL on the Nexys A7-100T (Artix-7 XC7A100T). Hackathon proj
 | PEQ: 6 biquads (PK1 PK2 LS HS LP HP), one shared multiplier | done, **bit-exact against the C model** |
 | Python packer: params -> PEQ coefficients -> frame, `--emit-vhdl` word map | done (PEQ section) |
 | C fixed-point reference model | done (PEQ) |
-| Out-of-context synthesis, XC7A100T | 635 LUTs, 1094 FFs, 2 DSPs, 0.5 BRAM, +1.4 ns slack at 100 MHz |
-| Pmod I2S2 interface + clock crossing (`i2s2_pmod.vhd`) | done; top-level sim in progress, see below |
-| Top level for Nexys A7 (`diffvox_top.vhd/.xdc`): MMCM, resets, LEDs | done, **bitstream builds**: timing met (+1.12 ns), 0 critical warnings, ~1% of the chip |
+| Full build, XC7A35T | 694 LUTs (3%), 1278 FFs (3%), 2 of 90 DSPs, 0.5 of 50 BRAM, +1.25 ns slack at 100 MHz |
+| Pmod I2S2 interface + clock crossing (`i2s2_pmod.vhd`) | done, simulated with ADC/DAC models: bit-exact passthrough, 3-sample latency |
+| Top level for Arty A7 (`diffvox_top.vhd`, `diffvox_top_arty.xdc`): MMCM, resets, LEDs | done, **bitstream builds** (`synth/diffvox_top_arty.bit`): timing met, 0 critical warnings, no DRC errors |
 | Compressor/expander | to do |
 | Ping-pong delay | to do |
 | FDN reverb + post-EQ | to do |
@@ -52,7 +52,8 @@ and checks every output sample against the C model. Everything passes.
 cd sim && ./run_xsim.sh [../host/example_params.json] [n_samples]   # packer -> C model -> xsim, prints PASS/FAIL
 cd sim && ./run_top.sh                                               # whole top level with Pmod chip models
 vivado -mode batch -source synth/synth_check.tcl                     # from the project root: size and timing
-vivado -mode batch -source synth/build.tcl                           # from the project root: synth/diffvox_top.bit
+vivado -mode batch -source synth/build.tcl                           # from the project root: synth/diffvox_top_arty.bit
+vivado -mode batch -source synth/create_project.tcl                  # from the project root: vivado/diffvox.xpr for the GUI
 python3 host/diffvox_pack.py params.json --port /dev/ttyUSB1          # on the Pi: send, wait for ACK
 ```
 
@@ -105,17 +106,28 @@ The provisional sections are sent as zeros for now and the RTL ignores them. If 
 | `uart_rx_i` / `uart_tx_o` | in / out | to the Pi |
 | `frames_ok` | out | count of good frames (LED/debug) |
 
+### Programming the Arty
+
+The FPGA forgets its design at power-off. Two ways to load it:
+- **JTAG, for testing:** Hardware Manager -> Program Device -> `synth/diffvox_top_arty.bit`. Gone at power-off.
+- **Flash, for the demo:** Hardware Manager -> right-click the device -> Add Configuration Memory Device, pick the
+  Arty's flash part (newer boards: `s25fl128sxxxxxx0-spi-x1_x2_x4`; older ones: `mt25ql128-spi-x1_x2_x4` or
+  `n25q128-3.3v-spi-x1_x2_x4`, printed on the chip next to the FPGA), give it `synth/diffvox_top_arty.mcs`
+  and the `.prm`. Then press PROG or power-cycle. The MODE jumper (JP1) must be fitted for flash boot.
+- From the Pi (Vivado doesn't run on ARM): `openFPGALoader -b arty -f synth/diffvox_top_arty.bit` writes the flash,
+  `openFPGALoader -b arty synth/diffvox_top_arty.bit` loads over JTAG only.
+
 ### Board connections (diffvox_top)
 
 | Signal | Pin | Notes |
 |---|---|---|
 | Pmod I2S2 | JA (top row DAC: 1 MCLK, 2 LRCK, 3 SCLK, 4 SDIN; bottom row ADC: 7 MCLK, 8 LRCK, 9 SCLK, 10 SDOUT) | ADC jumper on SLAVE |
-| Coefficients from the Pi | micro-USB PROG/UART port (FT2232), 921600 8N1 | usually `/dev/ttyUSB1` on the Pi |
-| LED[7:0] | | count of good frames received |
-| LED[15] | | audio clock (MMCM) locked |
-| CPU_RESET (red button) | | resets everything |
+| UART from the Pi | the Arty's micro-USB port plugged into the Pi (FT2232), 921600 8N1 | `/dev/ttyUSB1` on the Pi (ttyUSB0 is JTAG); also powers the board |
+| LD4-LD6 (LED[2:0]) | | count of good frames received (wraps at 8) |
+| LD7 (LED[3]) | | audio clock (MMCM) locked |
+| RESET (red button) | | resets everything |
 
-Latency, line in to line out: about 2 samples for the I2S and clock crossing, plus the effects (zero for the PEQ).
+Latency, line in to line out: 3 samples (68 us) for the I2S and clock crossing, measured in `tb_diffvox_top`, plus the effects (zero for the PEQ).
 
 ## Fixed-point design
 
@@ -133,8 +145,8 @@ Latency, line in to line out: about 2 samples for the I2S and clock crossing, pl
 
 ## Plan, in build order (each step is audible on its own)
 
-1. **On the board:** load `synth/diffvox_top.bit`, send frames from the Pi, listen to the PEQ. LED15 should be on,
-   and LED[7:0] should count up with each ACK.
+1. **On the board:** load `synth/diffvox_top_arty.bit`, send frames from the Pi, listen to the PEQ. LD7 should be on,
+   and LD4-LD6 should count up with each ACK.
 2. **Compressor/expander** (DiffVox `CompressorExpander`, via `torchcomp`):
    - RMS detector (one pole on x², `avg_coef`).
    - Gain computer in dB with thresholds/ratios `cmp_th/cmp_ratio`, `exp_th/exp_ratio`.
@@ -145,9 +157,12 @@ Latency, line in to line out: about 2 samples for the I2S and clock crossing, pl
 3. **Ping-pong delay** (`rt.py: rt_delay`):
    - Two BRAM lines, cross-fed, with the feedback low-pass (the delay's LowPass biquad with feedback folded into b).
    - Gain, then odd/even pans.
-   - DiffVox allows 100-1000 ms: 2 x 44100 x 24 bit is about 60 of the 135 BRAM blocks, fine.
+   - **BRAM is tight on the 35T (50 x 36 Kb blocks).** DiffVox allows 100-1000 ms. A full second, stereo, at
+     18-bit samples is 2 x 44100 / 2048 = 43 blocks; with the FDN's ~7 that is the whole chip. Options: cap the
+     delay at ~600-700 ms (~28 blocks, the packer clamps it), or put the delay lines in the Arty's DDR3 (much
+     more work). Decide before building it; capping is the hackathon choice.
 4. **FDN reverb** (`rt.py: rt_fdn`):
-   - 6 lines of 997/1153/1327/1559/1801/2099 samples (fixed in RTL, minus FIR length/2 as rt.py does), about 10 BRAM.
+   - 6 lines of 997/1153/1327/1559/1801/2099 samples (fixed in RTL, minus FIR length/2 as rt.py does), about 7 BRAM at 18-bit samples.
    - A 97-tap attenuation FIR per line, the U 6x6 matrix, B and C, then the post-EQ (4 biquads x 2 channels, reusing
      `biquad_cascade`).
    - About 640 multiply-adds per sample. Use one DSP per line.
@@ -173,8 +188,9 @@ implementing it consistently.
 - Which Pmod (Digilent Pmod I2S2?) and which header? This sets MCLK/BCLK/LRCK direction and pins.
 - Sample rate: 44.1 kHz preferred (see above).
 - Confirm the Pi side is DiffVox's regression model (see below), or find out what the team's model outputs.
-- The Pi serial port to the FPGA: the top level uses the Nexys USB-UART bridge (FT2232). If the team would rather
-  use the Pi's GPIO UART, move `UART_TXD_IN/UART_RXD_OUT` to Pmod pins in the .xdc.
+- The Pi talks to the Arty over its USB cable (`/dev/ttyUSB1`, built-in FTDI driver, no Pi setup). To find it
+  for sure: `ls /dev/serial/by-id/` shows `...Digilent...-if01-port0`, the UART half. Your user needs to be in the
+  `dialout` group. The alternative (Pi GPIO UART wired to JB) is written up as comments in diffvox_top_arty.xdc.
 
 ## What the regression model outputs
 
@@ -201,11 +217,13 @@ model/peq_model.c          bit-exact C model of the PEQ + float reference
 rtl/coef_map_pkg.vhd       GENERATED word map
 rtl/uart_rx.vhd, uart_tx.vhd, coef_loader.vhd, coef_ram.vhd, biquad_cascade.vhd, diffvox_core.vhd
 rtl/i2s2_pmod.vhd          Pmod I2S2 master + clock crossing
-rtl/diffvox_top.vhd/.xdc   Nexys A7 top level and pins
+rtl/diffvox_top.vhd        Arty A7 top level
+rtl/diffvox_top_arty.xdc   Arty A7-35T pins (from Digilent's Arty-A7-35-Master.xdc)
 tb/tb_diffvox_core.vhd     UART frame + audio, compared with the C model
 tb/tb_diffvox_top.vhd      whole top level with Pmod ADC/DAC models
 sim/run_xsim.sh            regenerate test data and simulate the core
 sim/run_top.sh             simulate the top level
-synth/synth_check.tcl      size/timing check for xc7a100tcsg324-1 (core only)
-synth/build.tcl            full build -> synth/diffvox_top.bit
+synth/synth_check.tcl      size/timing check for xc7a35ticsg324-1L (core only)
+synth/build.tcl            full build -> synth/diffvox_top_arty.bit (JTAG) and .mcs/.prm (flash)
+synth/create_project.tcl   makes vivado/diffvox.xpr (GUI project referencing these files; disposable)
 ```

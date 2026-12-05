@@ -1,12 +1,12 @@
--- diffvox_top.vhd - Nexys A7-100T top level: Pmod I2S2 on JA, coefficients from the Pi
--- over the board's USB-UART, effects in diffvox_core.
+-- diffvox_top.vhd - Arty A7-35T top level: Pmod I2S2 on JA, coefficients from the Pi over
+-- the board's USB-UART, effects in diffvox_core. Pins: diffvox_top_arty.xdc.
 --
 --   JA top row    1 DA MCLK  2 DA LRCK  3 DA SCLK  4 DA SDIN    (line out)
 --   JA bottom row 7 AD MCLK  8 AD LRCK  9 AD SCLK 10 AD SDOUT   (line in, jumper = SLAVE)
---   UART          the micro-USB PROG/UART port, 921600 8N1 (/dev/ttyUSB1 on the Pi, usually)
---   LED[7:0]      count of good coefficient frames received
---   LED[15]       MMCM locked (audio clock running)
---   CPU_RESET     red button, resets everything
+--   UART          the micro-USB port, plugged into the Pi, 921600 8N1 (/dev/ttyUSB1 on the Pi)
+--   LED[2:0]      LD4-LD6: count of good coefficient frames received (wraps at 8)
+--   LED[3]        LD7: MMCM locked (audio clock running)
+--   CPU_RESETN    the red RESET button (ck_rst), active low
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -15,6 +15,7 @@ library unisim;
 use unisim.vcomponents.all;
 
 entity diffvox_top is
+    generic (N_LEDS : positive := 4);                     -- LD4-LD7 on the Arty
     port (
         CLK100MHZ    : in  std_logic;
         CPU_RESETN   : in  std_logic;
@@ -29,7 +30,7 @@ entity diffvox_top is
         AD_LRCK      : out std_logic;                     -- JA8
         AD_SCLK      : out std_logic;                     -- JA9
         AD_SDOUT     : in  std_logic;                     -- JA10
-        LED          : out std_logic_vector(15 downto 0)
+        LED          : out std_logic_vector(N_LEDS - 1 downto 0)
     );
 end entity;
 
@@ -109,7 +110,15 @@ begin
             sample_tick => sample_tick, audio_in => audio_in, out_valid => out_valid,
             audio_out_l => out_l, audio_out_r => out_r, frames_ok => frames_ok);
 
-    LED(7 downto 0)  <= std_logic_vector(frames_ok(7 downto 0));
-    LED(14 downto 8) <= (others => '0');
-    LED(15)          <= locked;
+    -- top LED = audio clock locked, the rest count good frames (up to 8 of them)
+    process (frames_ok, locked)
+        variable l : std_logic_vector(N_LEDS - 1 downto 0);
+    begin
+        l := (others => '0');
+        for i in 0 to N_LEDS - 2 loop
+            if i < 8 then l(i) := frames_ok(i); end if;
+        end loop;
+        l(N_LEDS - 1) := locked;
+        LED <= l;
+    end process;
 end architecture;
