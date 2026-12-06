@@ -2,12 +2,12 @@
 """
 diffvox_pack.py - turn DiffVox effect parameters into the coefficient frame the FPGA loads.
 
-Runs on the Raspberry Pi after each inference. Pure Python for the parts done so far (PEQ);
-the FDN reverb filters will need scipy (firwin2), as in DiffVox's modules/rt.py.
+Runs on the Raspberry Pi after each inference. Pure Python for the parts done so far (PEQ and
+ping-pong delay); the FDN reverb filters will need scipy (firwin2), as in DiffVox's modules/rt.py.
 
     python3 diffvox_pack.py params.json --port /dev/ttyUSB1          # compute, send, wait for ACK
     python3 diffvox_pack.py params.json --hex frame.hex \\
-            --coefs coefs.txt --float peq_float.txt                   # files for the C model / testbench
+            --coefs coefs.txt --float float.txt                       # files for the C model / testbench
     python3 diffvox_pack.py --emit-vhdl ../../src/hdl/diffvox/coef_map_pkg.vhd   # regenerate the RTL word map
 
 THE FRAME (UART, 8N1, 921600 baud by default; all multi-byte fields little-endian)
@@ -39,11 +39,16 @@ COEF_FRAC = 28                      # coefficients are signed 32-bit Q4.28 (rang
 COEF_MAX = (1 << 31) - 1
 COEF_MIN = -(1 << 31)
 
+# Ping-pong delay lines: 24-bit samples in BRAM, 22050 samples (500 ms) each. DiffVox allows
+# 100..1000 ms; longer delays are clamped (84% of DiffVox's fitted presets fit unclamped).
+DELAY_MAX_SAMPLES = 22050
+DELAY_MIN_SAMPLES = 4410
+
 # (name, words, format/meaning). Order = order in the payload.
 LAYOUT = [
     ("PEQ",      30,     "6 biquads x [b0 b1 b2 a1 a2], Q4.28, a0 = 1. Order PK1 PK2 LS HS LP HP"),
     ("COMP",     16,     "compressor/expander - provisional"),
-    ("DELAY",    16,     "ping-pong delay - provisional"),
+    ("DELAY",    16,     "ping-pong delay: D (samples), b0 b1 b2 (x feedback) a1 a2, gLO gLE gRO gRE, 6 x 0"),
     ("FDN_B",    12,     "6x2 input matrix - provisional"),
     ("FDN_C",    12,     "2x6 output matrix - provisional"),
     ("FDN_U",    36,     "6x6 orthogonal feedback matrix - provisional"),
@@ -152,6 +157,55 @@ def peq_float(params):
     ]
 
 
+# DiffVox's RealTimeDelay defaults (presets/rt_config.yaml, modules/fx.py). Pans are DiffVox's
+# -100 (left) .. 100 (right) scale, 0 = centre.
+DEFAULT_DELAY = {
+    "delay_ms": 400.0, "feedback": 0.1, "gain": 0.1,
+    "lp": {"freq": 8000.0, "Q": 0.707},
+    "odd_pan": 0.0, "even_pan": 0.0,
+}
+
+
+def delay_float(params):
+    """The delay as DiffVox's RealTimeDelay computes it (modules/rt.py), with D clamped to the
+    hardware's line length. Returns D (samples), the feedback low-pass (b0 b1 b2 a1 a2) with
+    the feedback folded into b, and the output gains gLO gLE gRO gRE:
+      outL = gLO * yL + gLE * yR,  outR = gRO * yL + gRE * yR   (yL/yR = odd/even taps)"""
+    fs = params.get("fs", 44100)
+    d = dict(DEFAULT_DELAY, **params.get("delay", {}))
+    d["lp"] = dict(DEFAULT_DELAY["lp"], **d.get("lp", {}))
+    D = round(fs * d["delay_ms"] * 0.001)
+    if not DELAY_MIN_SAMPLES <= D <= DELAY_MAX_SAMPLES:
+        Dc = max(DELAY_MIN_SAMPLES, min(DELAY_MAX_SAMPLES, D))
+        print(f"warning: delay {d['delay_ms']:.1f} ms = {D} samples, clamped to {Dc} "
+              f"({Dc * 1000 / fs:.1f} ms)", file=sys.stderr)
+        D = Dc
+    fb = d["feedback"]
+    b0, b1, b2, a1, a2 = lowpass(fs, d["lp"]["freq"], d["lp"]["Q"])
+    g = []
+    for pan in (d["odd_pan"], d["even_pan"]):
+        angle = (pan + 100) / 200 * math.pi * 0.5               # Panning: pan01 * pi/2
+        g.append((math.cos(angle) * math.sqrt(2), math.sin(angle) * math.sqrt(2)))
+    gain = d["gain"]
+    gains = (gain * g[0][0], gain * g[1][0], gain * g[0][1], gain * g[1][1])
+    return D, (b0 * fb, b1 * fb, b2 * fb, a1, a2), gains
+
+
+def delay_words(params):
+    """The DELAY section of the payload (DELAY_WORDS words)."""
+    D, bq, gains = delay_float(params)
+    names = "b0 b1 b2 a1 a2".split() + "gLO gLE gRO gRE".split()
+    w = [D] + [to_q(c, what=f"DELAY.{n}") for c, n in zip(bq + gains, names)]
+    return w + [0] * (OFFSETS["DELAY"][1] - len(w))
+
+
+def float_coefs(params):
+    """Unquantised coefficients for the C model's float reference, in its file order:
+    30 PEQ values, then D, the 5 delay filter values and the 4 delay gains."""
+    D, bq, gains = delay_float(params)
+    return [c for b in peq_float(params) for c in b] + [D] + list(bq) + list(gains)
+
+
 # ============================================================================================
 #  From DiffVox's regression model
 #
@@ -171,7 +225,8 @@ def peq_float(params):
 #
 #  UNTESTED here (needs torch + the DiffVox repo, which are on the Pi). The module order is
 #  that of presets/fx_config.yaml: 0 Peak, 1 Peak, 2 LowShelf, 3 HighShelf, 4 LowPass,
-#  5 HighPass, 6 CompressorExpander, 7 SendFXsAndSum(delay, FDN).
+#  5 HighPass, 6 CompressorExpander, 7 SendFXsAndSum(delay, FDN), so the delay is
+#  fx[7].effects[0] (RealTimeDelay, with its LowPass in .eq and Panning in .odd_pan/.even_pan).
 # ============================================================================================
 
 
@@ -179,6 +234,8 @@ def params_from_fx(fx, fs=44100):
     """Physical parameters from a DiffVox fx model (torch.nn.Sequential), as build_words expects."""
     v = lambda t: float(t.item())
     pk1, pk2, ls, hs, lp, hp = (fx[i] for i in range(6))
+    dly = fx[7].effects[0]
+    pan = lambda p: v(p.params.pan) * 200 - 100              # Panning stores (pan + 100) / 200
     return {
         "fs": fs,
         "peq": {
@@ -189,7 +246,13 @@ def params_from_fx(fx, fs=44100):
             "lp":  {"freq": v(lp.params.freq),  "Q": v(lp.params.Q)},
             "hp":  {"freq": v(hp.params.freq),  "Q": v(hp.params.Q)},
         },
-        # TODO: "comp" from fx[6], "delay"/"fdn"/"mix" from fx[7], when the RTL has them.
+        "delay": {
+            "delay_ms": v(dly.params.delay), "feedback": v(dly.params.feedback),
+            "gain": v(dly.params.gain),
+            "lp": {"freq": v(dly.eq.params.freq), "Q": v(dly.eq.params.Q)},
+            "odd_pan": pan(dly.odd_pan), "even_pan": pan(dly.even_pan),
+        },
+        # TODO: "comp" from fx[6], "fdn"/"mix" from fx[7], when the RTL has them.
     }
 
 
@@ -209,7 +272,9 @@ def build_words(params):
     for i, bq in enumerate(peq_float(params)):
         for j, c in enumerate(bq):
             words[o + 5 * i + j] = to_q(c, what=f"{names[i]}.{'b0 b1 b2 a1 a2'.split()[j]}")
-    # TODO: COMP, DELAY, FDN_*, MIX. Until then they're sent as zeros and ignored by the RTL.
+    o, n = OFFSETS["DELAY"]
+    words[o:o + n] = delay_words(params)
+    # TODO: COMP, FDN_*, MIX. Until then they're sent as zeros and ignored by the RTL.
     return words
 
 
@@ -249,6 +314,7 @@ def emit_vhdl(path):
         f"    constant FRAME_VERSION : natural := {FRAME_VERSION};",
         f"    constant TOTAL_WORDS   : natural := {TOTAL_WORDS};",
         f"    constant COEF_FRAC     : natural := {COEF_FRAC};",
+        f"    constant DELAY_MAX_SAMPLES : natural := {DELAY_MAX_SAMPLES};",
     ]
     for name, n, desc in LAYOUT:
         o, _ = OFFSETS[name]
@@ -269,7 +335,7 @@ def main():
     ap.add_argument("--bin", help="write the raw frame here")
     ap.add_argument("--hex", help="write the frame as one hex byte per line (testbench input)")
     ap.add_argument("--coefs", help="write the payload words, one decimal per line (C model input)")
-    ap.add_argument("--float", dest="float_out", help="write the unquantised PEQ coefficients")
+    ap.add_argument("--float", dest="float_out", help="write the unquantised coefficients (C model float reference)")
     ap.add_argument("--emit-vhdl", help="write the word map as a VHDL package")
     a = ap.parse_args()
 
@@ -292,7 +358,7 @@ def main():
     if a.coefs:
         open(a.coefs, "w").write("".join(f"{w}\n" for w in words))
     if a.float_out:
-        open(a.float_out, "w").write("".join(f"{c:.17g}\n" for bq in peq_float(params) for c in bq))
+        open(a.float_out, "w").write("".join(f"{c:.17g}\n" for c in float_coefs(params)))
     if a.port:
         sys.exit(0 if send(frame, a.port, a.baud) else 1)
 

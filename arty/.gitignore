@@ -1,0 +1,23 @@
+# Everything Vivado generates lives in build/
+build/
+
+# Vivado droppings if run outside the CLI
+*.jou
+*.log
+*.str
+.Xil/
+vivado_pid*.zip
+webtalk*
+*.backup.*
+xsim.dir/
+*.wdb
+
+# ip_repo: packaged core metadata is committed, generated GUI/project bits are not
+ip_repo/**/*.xpr
+ip_repo/**/*.cache/
+ip_repo/**/*.hw/
+ip_repo/**/*.ip_user_files/
+
+# Python
+__pycache__/
+*.pyc

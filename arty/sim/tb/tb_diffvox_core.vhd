@@ -1,9 +1,11 @@
--- tb_diffvox_core.vhd - end-to-end test of diffvox_core: Pi frame over UART -> coefficients -> PEQ.
+-- tb_diffvox_core.vhd - end-to-end test of diffvox_core: Pi frame over UART -> coefficients ->
+-- PEQ -> ping-pong delay.
 --
 --   1. sends the example frame with one payload byte flipped   -> expects NAK (0x15), frames_ok = 0
 --   2. sends the frame intact                                  -> expects ACK (0x06), frames_ok = 1
---   3. plays the C model's test input (sweep, 40 Hz tone, noise) and requires every output
---      sample to equal sw/diffvox/peq_model.c bit for bit, on both channels
+--   3. plays the C model's test input (sweep, 40 Hz tone, noise; 0.4 s, so several 120 ms
+--      echoes go round the delay lines) and requires every L and R output sample to equal
+--      sw/diffvox/diffvox_model.c bit for bit
 -- Vectors: sim/tb/diffvox_vectors_pkg.vhd (python3 sim/gen_diffvox_vectors.py).
 -- UART runs at 16 clocks per bit here to keep the simulation short; the build uses 108.
 
@@ -19,7 +21,7 @@ architecture sim of tb_diffvox_core is
     constant CLK_PERIOD   : time     := 10 ns;
     constant CLKS_PER_BIT : positive := 16;
     constant BIT_TIME     : time     := CLK_PERIOD * CLKS_PER_BIT;
-    constant WATCHDOG_TIME: time     := 40 ms;
+    constant WATCHDOG_TIME: time     := 80 ms;
 
     signal clk         : std_logic := '0';
     signal rst         : std_logic := '1';
@@ -121,11 +123,11 @@ begin
             wait until rising_edge(clk);
             sample_tick <= '0';
             wait until rising_edge(clk) and out_valid = '1';
-            if to_integer(out_l) /= VEC_EXPECTED(n) or out_r /= out_l then
+            if to_integer(out_l) /= VEC_EXP_L(n) or to_integer(out_r) /= VEC_EXP_R(n) then
                 if y_errs < 10 then
                     report "sample " & integer'image(n) & ": got " & integer'image(to_integer(out_l))
                          & "/" & integer'image(to_integer(out_r))
-                         & ", expected " & integer'image(VEC_EXPECTED(n));
+                         & ", expected " & integer'image(VEC_EXP_L(n)) & "/" & integer'image(VEC_EXP_R(n));
                 end if;
                 y_errs := y_errs + 1;
             end if;

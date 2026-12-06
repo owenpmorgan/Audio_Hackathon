@@ -4,13 +4,14 @@ package coef_map_pkg is
     constant FRAME_VERSION : natural := 1;
     constant TOTAL_WORDS   : natural := 732;
     constant COEF_FRAC     : natural := 28;
+    constant DELAY_MAX_SAMPLES : natural := 22050;
     -- 6 biquads x [b0 b1 b2 a1 a2], Q4.28, a0 = 1. Order PK1 PK2 LS HS LP HP
     constant PEQ_BASE : natural := 0;
     constant PEQ_WORDS : natural := 30;
     -- compressor/expander - provisional
     constant COMP_BASE : natural := 30;
     constant COMP_WORDS : natural := 16;
-    -- ping-pong delay - provisional
+    -- ping-pong delay: D (samples), b0 b1 b2 (x feedback) a1 a2, gLO gLE gRO gRE, 6 x 0
     constant DELAY_BASE : natural := 46;
     constant DELAY_WORDS : natural := 16;
     -- 6x2 input matrix - provisional

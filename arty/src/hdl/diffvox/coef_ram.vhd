@@ -5,8 +5,9 @@
 -- The engine reads the active bank with one clock of latency (registered output), which
 -- lets Vivado map this to LUTRAM or BRAM.
 --
--- INIT_BIQUADS = true starts both banks as passthrough biquads (b0 = 1.0, rest 0), so the
--- audio path is a clean wire until the first frame arrives.
+-- INIT holds both banks' power-up words (INIT'length = NWORDS), so each engine can start in
+-- a known state (passthrough biquads, a 1-sample delay, ...) until the first frame arrives.
+-- The default, a single 0, starts all words at 0.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -15,9 +16,9 @@ use work.coef_map_pkg.all;
 
 entity coef_ram is
     generic (
-        BASE         : natural;
-        NWORDS       : positive;
-        INIT_BIQUADS : boolean := false
+        BASE   : natural;
+        NWORDS : positive;
+        INIT   : integer_vector := (0 => 0)
     );
     port (
         clk         : in  std_logic;
@@ -36,11 +37,9 @@ architecture rtl of coef_ram is
     function init_ram return ram_t is
         variable r : ram_t := (others => (others => '0'));
     begin
-        if INIT_BIQUADS then
+        if INIT'length = NWORDS then
             for i in 0 to 2 * NWORDS - 1 loop
-                if (i mod NWORDS) mod 5 = 0 then
-                    r(i) := std_logic_vector(to_signed(2 ** COEF_FRAC, 32));   -- b0 = 1.0
-                end if;
+                r(i) := std_logic_vector(to_signed(INIT(INIT'low + i mod NWORDS), 32));
             end loop;
         end if;
         return r;
@@ -48,6 +47,9 @@ architecture rtl of coef_ram is
 
     signal ram : ram_t := init_ram;
 begin
+    assert INIT'length = NWORDS or INIT'length = 1
+        report "coef_ram: INIT must have NWORDS entries (or be the default)" severity failure;
+
     process (clk)
         variable wbank, rbank : natural range 0 to 1;
     begin

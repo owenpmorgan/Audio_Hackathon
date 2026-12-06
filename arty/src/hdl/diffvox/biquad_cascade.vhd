@@ -1,7 +1,7 @@
 -- biquad_cascade.vhd - N biquads in series, computed one multiply per clock.
 --
--- Used for the PEQ (6 stages); the same block will serve the delay's feedback low-pass and
--- the reverb post-EQ. Bit-exact with model/peq_model.c:
+-- Used for the PEQ (6 stages); the same block will serve the reverb post-EQ (the delay has
+-- its own two-line engine, pingpong_delay). Bit-exact with sw/diffvox/diffvox_model.c:
 --
 --   per stage, Direct Form I with first-order error feedback:
 --     acc = e + b0*x + b1*x1 + b2*x2 - a1*y1 - a2*y2      64-bit
