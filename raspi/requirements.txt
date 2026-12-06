@@ -1,0 +1,5 @@
+# Host tools (golden model, exporter, C-vs-golden test)
+numpy
+scipy
+# Only for golden/test_vs_torch.py and --theta *.pth (authors' reference model):
+# torch torchcomp torchlpc numba hydra-core pyyaml torch_fftconv

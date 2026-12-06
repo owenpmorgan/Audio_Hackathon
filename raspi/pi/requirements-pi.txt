@@ -1,0 +1,14 @@
+# Raspberry Pi 5, Raspberry Pi OS (Trixie, 64-bit, Python 3.13). All have prebuilt aarch64 wheels.
+numpy
+scipy
+torch                # CPU build from PyPI
+torchlpc==0.6        # newest version with a prebuilt (pure-Python/numba) wheel; 0.7 would compile
+torchcomp
+torch_fftconv
+numba
+hydra-core
+pyyaml
+pyserial
+pyloudnorm           # -18 LUFS normalisation, as in the authors' ito.py
+# torchaudio deliberately omitted: its newest Arm wheel pins an older torch. Not needed yet
+# (tools/torch_ref.py stubs it). It returns when we add the MFCC / AFx-Rep fingerprints.
