@@ -1,0 +1,48 @@
+# Single source of truth for the FPGA build. All paths are relative to this file.
+
+[project]
+name           = "artyfx"
+part           = "xc7a35ticsg324-1L"
+# board_part   = "digilentinc.com:arty-a7-35:part0:1.1"   # optional
+top            = "top"
+vivado_version = "2025.2"        # expected Vivado version (warning on mismatch, error with --strict-version)
+target_language = "Verilog"      # Verilog | VHDL (language of generated wrappers / IP sim models)
+
+[sources]
+# Glob patterns ("**" is recursive). Files are classified by extension:
+#   .v -> Verilog, .sv -> SystemVerilog, .vhd/.vhdl -> VHDL, .vh/.svh -> include headers
+hdl         = ["src/hdl/**/*"]
+constraints = ["src/constraints/**/*.xdc"]
+ip          = ["src/ip/*.tcl"]     # one script per customized Xilinx IP (fpga::create_ip ...)
+bd          = ["src/bd/*.tcl"]     # one script per block design (write_bd_tcl -no_project_wrapper)
+ip_repo     = ["ip_repo"]          # user IP repositories
+vhdl_standard = "2008"             # 2008 | 93
+
+[build]
+synth_directive = "Default"
+opt_directive   = "Default"
+place_directive = "Default"
+route_directive = "Default"
+phys_opt        = true
+jobs            = 8
+write_xsa       = false            # also produce build/out/<name>.xsa (or run `fpga.py xsa`)
+bin_file        = true             # also write a .bin for flash programming (Quad-SPI boot)
+
+# Extra top-level generics/parameters passed to synth_design (BUILD_* generics are added automatically).
+[build.generics]
+
+[bd]
+include_layout = false             # store GUI layout in src/bd/*.tcl (noisy diffs)
+no_ip_version  = false             # omit IP versions in BD scripts (eases upgrades, less reproducible)
+
+[sim]
+sources = ["sim/tb/**/*"]
+top     = "tb_top"                 # default testbench (override with `fpga.py sim <tb>`)
+runtime = "all"                    # "all" or e.g. "100us"
+
+[check]
+require_timing_met = true
+max_lut_pct  = 80.0
+max_ff_pct   = 80.0
+max_bram_pct = 90.0
+max_dsp_pct  = 90.0
