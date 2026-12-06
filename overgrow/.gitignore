@@ -1,0 +1,12 @@
+build/
+build-*/
+.DS_Store
+*.asd
+
+# Local sample packs (commercial content) and the symlinks that point into them.
+\[BOTANICA\]*/
+\[FOLEY\]*/
+Sounds/*/packs/
+
+# Listening renders (regenerate with the render test)
+renders/*.wav
