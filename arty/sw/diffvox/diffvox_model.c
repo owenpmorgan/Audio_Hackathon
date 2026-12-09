@@ -1,23 +1,30 @@
 /*
- * diffvox_model.c - bit-exact model of src/hdl/diffvox (PEQ -> ping-pong delay), plus a float
- * reference.
+ * diffvox_model.c - bit-exact model of src/hdl/diffvox (PEQ -> ping-pong delay -> dry mix),
+ * plus a float reference.
  *
  * The VHDL must produce EXACTLY the integers this produces; the testbenches check that
  * sample by sample. The float version (unquantised coefficients, double maths, the delay
- * written as DiffVox's rt_delay) says how much the fixed-point design itself costs.
+ * written as DiffVox's rt_delay, the mix as SendFXsAndSum) says how much the fixed-point
+ * design itself costs.
  *
  *   diffvox_model chain coefs.txt float.txt input.txt expected.txt [n_samples [float_out.txt]]
  *     coefs.txt     payload words from diffvox_pack.py --coefs
  *     float.txt     float coefficients from diffvox_pack.py --float
  *     input.txt     WRITTEN: test input, 24-bit signed, one per line
  *     expected.txt  WRITTEN: fixed-point output "L R", one sample per line
- *     float_out.txt WRITTEN (optional): float "delay_in out_L out_R" per line, full scale = 1.0
+ *     float_out.txt WRITTEN (optional): float "x out_L out_R" per line (x = PEQ output, the
+ *                   input of the delay and of the dry path), full scale = 1.0
  *
  *   diffvox_model delay d_max script.txt expected.txt
  *     Runs the delay stage alone (tb_pingpong_delay). script.txt lines:
  *       c w0 .. w15   load the 16 DELAY words, used from the next sample on
  *       x v           one input sample; writes "L R" to expected.txt
  *     d_max is the line length the RTL is built with (DELAY_MAX_SAMPLES).
+ *
+ *   diffvox_model mix script.txt expected.txt
+ *     Runs the mix stage alone (tb_dry_mix). script.txt lines:
+ *       m w0 .. w7          load the 8 MIX words, used from the next sample on
+ *       x dry wet_l wet_r   one sample; writes "L R" to expected.txt
  *
  * FIXED-POINT DEFINITION (shared with the RTL)
  *   samples        signed 24-bit (Q1.23)
@@ -36,6 +43,9 @@
  *     L[p] = sat24(x + sR), R[p] = sat24(sL)                   (cross-feed: ping-pong)
  *     outL = sat24((gLO*yL + gLE*yR) >> 28), outR = sat24((gRO*yL + gRE*yR) >> 28)   (floor)
  *     p = p + 1 < D ? p + 1 : 0
+ *   mix (DiffVox SendFXsAndSum with pan_direct; the FDN, when it exists, adds its output here):
+ *     L = sat24(((gDL * x) >> 28) + outL), R = sat24(((gDR * x) >> 28) + outR)   (floor)
+ *     gDL, gDR = MIX words 1, 2; word 0 (delay-to-FDN send) is not used yet
  *   Error feedback stops rounding noise being amplified by poles near z = 1 (the 18 Hz
  *   high-pass, the 30 Hz shelf).
  */
@@ -57,6 +67,10 @@
 #ifndef DELAY_BASE
 #define DELAY_BASE  46
 #endif
+#ifndef MIX_BASE
+#define MIX_BASE    724
+#endif
+#define MIX_WORDS   8
 #ifndef DELAY_MAX_SAMPLES
 #define DELAY_MAX_SAMPLES 22050
 #endif
@@ -124,6 +138,13 @@ static void dly_fix_run(dly_fix *d, int32_t x, int32_t *out_l, int32_t *out_r)
     d->p = d->p + 1 < D ? d->p + 1 : 0;
 }
 
+/* ------------------------------------------------------------------ mix, fixed */
+static void mix_fix_run(const int32_t *w, int32_t x, int32_t wl, int32_t wr, int32_t *out_l, int32_t *out_r)
+{
+    *out_l = sat24((((int64_t)w[1] * x) >> FRAC) + wl);
+    *out_r = sat24((((int64_t)w[2] * x) >> FRAC) + wr);
+}
+
 /* ------------------------------------------------------------------ ping-pong delay, float
  * DiffVox modules/rt.py rt_delay (transposed direct form II, buffer of D + 1, write at
  * read + D), then RealTimeDelay's gain and odd/even panning. */
@@ -184,12 +205,14 @@ static int chain(int argc, char **argv)
     }
     int n_samples = argc > 6 ? atoi(argv[6]) : 4410;
 
-    long words[DELAY_BASE + DELAY_WORDS];
+    long words[MIX_BASE + MIX_WORDS];
     FILE *f = fopen(argv[2], "r");
     if (!f) { perror(argv[2]); return 1; }
-    for (int i = 0; i < DELAY_BASE + DELAY_WORDS; i++)
+    for (int i = 0; i < MIX_BASE + MIX_WORDS; i++)
         if (fscanf(f, "%ld", &words[i]) != 1) { fprintf(stderr, "short coefs\n"); return 1; }
     fclose(f);
+    int32_t mixw[MIX_WORDS];
+    for (int i = 0; i < MIX_WORDS; i++) mixw[i] = (int32_t)words[MIX_BASE + i];
 
     bq_fix fx[STAGES] = {0};
     bq_flt fl[STAGES] = {0};
@@ -201,10 +224,10 @@ static int chain(int argc, char **argv)
     dly_fix_init(&dx, DELAY_MAX_SAMPLES);
     for (int i = 0; i < DELAY_WORDS; i++) dx.w[i] = (int32_t)words[DELAY_BASE + i];
 
-    double fc[PEQ_WORDS + 10];
+    double fc[PEQ_WORDS + 12];
     f = fopen(argv[3], "r");
     if (!f) { perror(argv[3]); return 1; }
-    for (int i = 0; i < PEQ_WORDS + 10; i++)
+    for (int i = 0; i < PEQ_WORDS + 12; i++)
         if (fscanf(f, "%lf", &fc[i]) != 1) { fprintf(stderr, "short float coefs\n"); return 1; }
     fclose(f);
     for (int i = 0; i < STAGES; i++) {
@@ -228,10 +251,13 @@ static int chain(int argc, char **argv)
         double e = y / 8388608.0 - yf;
         perr2 += e * e; psig2 += yf * yf;
 
-        int32_t ol, orr;
+        int32_t ol, orr, wl, wr;
         double fol, forr;
-        dly_fix_run(&dx, y, &ol, &orr);
+        dly_fix_run(&dx, y, &wl, &wr);
+        mix_fix_run(mixw, y, wl, wr, &ol, &orr);
         dly_flt_run(&dl, yf, &fol, &forr);
+        fol += fc[PEQ_WORDS + 10] * yf;                 /* SendFXsAndSum: Panning(x) + delay(x) */
+        forr += fc[PEQ_WORDS + 11] * yf;
         fprintf(fin, "%d\n", x);
         fprintf(fout, "%d %d\n", ol, orr);
         if (fflt) fprintf(fflt, "%.17g %.17g %.17g\n", yf, fol, forr);
@@ -240,7 +266,7 @@ static int chain(int argc, char **argv)
     }
     fclose(fin); fclose(fout);
     if (fflt) fclose(fflt);
-    printf("%d samples: fixed-point vs float error, PEQ %.1f dB, PEQ + delay %.1f dB below signal\n",
+    printf("%d samples: fixed-point vs float error, PEQ %.1f dB, PEQ + delay + mix %.1f dB below signal\n",
            n_samples, 10 * log10(perr2 / psig2), 10 * log10(derr2 / dsig2));
     return 0;
 }
@@ -283,10 +309,46 @@ static int delay_only(int argc, char **argv)
     return 0;
 }
 
+static int mix_only(int argc, char **argv)
+{
+    if (argc < 4) {
+        fprintf(stderr, "usage: %s mix script.txt expected.txt\n", argv[0]);
+        return 1;
+    }
+    int32_t w[MIX_WORDS] = {0};
+    FILE *fs = fopen(argv[2], "r"), *fo = fopen(argv[3], "w");
+    if (!fs || !fo) { perror("open"); return 1; }
+    char cmd[2];
+    int n = 0;
+    while (fscanf(fs, "%1s", cmd) == 1) {
+        if (cmd[0] == 'm') {
+            for (int i = 0; i < MIX_WORDS; i++) {
+                long v;
+                if (fscanf(fs, "%ld", &v) != 1) { fprintf(stderr, "short m line\n"); return 1; }
+                w[i] = (int32_t)v;
+            }
+        } else if (cmd[0] == 'x') {
+            long x, wl, wr;
+            int32_t l, r;
+            if (fscanf(fs, "%ld %ld %ld", &x, &wl, &wr) != 3) { fprintf(stderr, "short x line\n"); return 1; }
+            mix_fix_run(w, (int32_t)x, (int32_t)wl, (int32_t)wr, &l, &r);
+            fprintf(fo, "%d %d\n", l, r);
+            n++;
+        } else {
+            fprintf(stderr, "bad script command '%s'\n", cmd);
+            return 1;
+        }
+    }
+    fclose(fs); fclose(fo);
+    printf("mix only: %d samples\n", n);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "chain")) return chain(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "delay")) return delay_only(argc, argv);
-    fprintf(stderr, "usage: %s chain|delay ...  (see the header of diffvox_model.c)\n", argv[0]);
+    if (argc > 1 && !strcmp(argv[1], "mix")) return mix_only(argc, argv);
+    fprintf(stderr, "usage: %s chain|delay|mix ...  (see the header of diffvox_model.c)\n", argv[0]);
     return 1;
 }

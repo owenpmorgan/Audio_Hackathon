@@ -29,7 +29,7 @@ package coef_map_pkg is
     -- reverb post-EQ: 4 biquads x [b0 b1 b2 a1 a2] - provisional
     constant FDN_EQ_BASE : natural := 704;
     constant FDN_EQ_WORDS : natural := 20;
-    -- send gain, dry pan L/R, ... - provisional
+    -- mix: send (delay to FDN), dry gL, dry gR (Q4.28), 5 x 0
     constant MIX_BASE : natural := 724;
     constant MIX_WORDS : natural := 8;
 end package;

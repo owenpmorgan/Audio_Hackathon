@@ -4,12 +4,13 @@
 -- and takes audio_out_l/r when out_valid pulses. Mono in, stereo out, as DiffVox.
 --
 -- Built so far:   UART -> coef_loader -> coef_ram -> PEQ (6 biquads) -> ping-pong delay
--- To come:        COMP -> split into dry pan / ping-pong DLY / FDN -> mix
+--                 -> mix (dry pan + delay)
+-- To come:        COMP before the split, FDN reverb (into the mix, fed by x + send * delay)
 --
--- Until the FDN and the mix exist, the output is the delay's wet signal only. About 85
--- clocks per sample (PEQ ~50, delay ~35). Power-up coefficients: PEQ passthrough and a
--- 1-sample delay with unity gain to both channels, so out_l = out_r = audio_in one sample
--- late.
+-- The mix follows DiffVox's SendFXsAndSum: out = Panning(x) + delay(x) [+ FDN later], with x
+-- the PEQ output. About 90 clocks per sample (PEQ ~50, delay ~35, mix 5). Power-up
+-- coefficients: PEQ passthrough, delay silent (all gains 0) and the dry signal at DiffVox's
+-- centre pan (1.0 on both channels), so out_l = out_r = audio_in, with no added latency.
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -53,6 +54,12 @@ architecture rtl of diffvox_core is
 
     signal dly_addr : natural range 0 to DELAY_WORDS - 1;
     signal dly_coef : signed(31 downto 0);
+    signal dly_vld  : std_logic;
+    signal dly_l    : signed(23 downto 0);
+    signal dly_r    : signed(23 downto 0);
+
+    signal mix_addr : natural range 0 to MIX_WORDS - 1;
+    signal mix_coef : signed(31 downto 0);
 
     constant ONE : integer := 2 ** COEF_FRAC;
 
@@ -68,9 +75,15 @@ architecture rtl of diffvox_core is
     function delay_init return integer_vector is
         variable v : integer_vector(0 to DELAY_WORDS - 1) := (others => 0);
     begin
-        v(0) := 1;                                          -- D = 1, no feedback
-        v(6) := ONE;                                        -- gLO = 1.0
-        v(8) := ONE;                                        -- gRO = 1.0
+        v(0) := 1;                                          -- D = 1, no feedback, gains 0
+        return v;
+    end function;
+
+    function mix_init return integer_vector is
+        variable v : integer_vector(0 to MIX_WORDS - 1) := (others => 0);
+    begin
+        v(1) := ONE;                                        -- dry gDL = 1.0 (centre pan)
+        v(2) := ONE;                                        -- dry gDR = 1.0
         return v;
     end function;
 begin
@@ -115,6 +128,23 @@ begin
         generic map (D_MAX => DELAY_MAX_SAMPLES, FRAC => COEF_FRAC)
         port map (
             clk => clk, rst => rst, in_valid => peq_vld, x_in => peq_out,
-            out_valid => out_valid, out_l => audio_out_l, out_r => audio_out_r,
+            out_valid => dly_vld, out_l => dly_l, out_r => dly_r,
             rd_addr => dly_addr, rd_data => dly_coef);
+
+    -- ---------------------------------------------------------------- mix
+    -- peq_out holds this sample's PEQ output until the next sample's PEQ finishes, so it is
+    -- still valid when the delay answers.
+    u_mix_coefs : entity work.coef_ram
+        generic map (BASE => MIX_BASE, NWORDS => MIX_WORDS, INIT => mix_init)
+        port map (
+            clk => clk, wr_en => wr_en, wr_addr => wr_addr, wr_data => wr_data,
+            active_bank => bank, rd_addr => mix_addr, rd_data => mix_coef);
+
+    u_mix : entity work.dry_mix
+        generic map (NWORDS => MIX_WORDS, FRAC => COEF_FRAC)
+        port map (
+            clk => clk, rst => rst, in_valid => dly_vld, dry_in => peq_out,
+            wet_l => dly_l, wet_r => dly_r,
+            out_valid => out_valid, out_l => audio_out_l, out_r => audio_out_r,
+            rd_addr => mix_addr, rd_data => mix_coef);
 end architecture;

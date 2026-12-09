@@ -3,7 +3,7 @@
 diffvox_pack.py - turn DiffVox effect parameters into the coefficient frame the FPGA loads.
 
 Runs on the Raspberry Pi after each inference. Pure Python for the parts done so far (PEQ and
-ping-pong delay); the FDN reverb filters will need scipy (firwin2), as in DiffVox's modules/rt.py.
+ping-pong delay, dry mix); the FDN reverb filters will need scipy (firwin2), as in DiffVox's modules/rt.py.
 
     python3 diffvox_pack.py params.json --port /dev/ttyUSB1          # compute, send, wait for ACK
     python3 diffvox_pack.py params.json --hex frame.hex \\
@@ -54,7 +54,7 @@ LAYOUT = [
     ("FDN_U",    36,     "6x6 orthogonal feedback matrix - provisional"),
     ("FDN_FIR",  6 * 97, "6 attenuation FIRs x 97 taps (firwin2, as rt.py) - provisional"),
     ("FDN_EQ",   20,     "reverb post-EQ: 4 biquads x [b0 b1 b2 a1 a2] - provisional"),
-    ("MIX",      8,      "send gain, dry pan L/R, ... - provisional"),
+    ("MIX",      8,      "mix: send (delay to FDN), dry gL, dry gR (Q4.28), 5 x 0"),
 ]
 
 
@@ -199,11 +199,32 @@ def delay_words(params):
     return w + [0] * (OFFSETS["DELAY"][1] - len(w))
 
 
+# DiffVox's SendFXsAndSum(delay, FDN, cross_send=True, pan_direct=True): the output is
+#   Panning(x) + delay(x) + FDN(x + send * delay(x))
+# x = the chain's signal before the sends (here the PEQ output). dry_pan is DiffVox's -100..100
+# scale (0 = centre = gain 1.0 on both channels), send its sends_0 (0..1, default 0.01).
+DEFAULT_MIX = {"dry_pan": 0.0, "send": 0.01}
+
+
+def mix_float(params):
+    """(send, dry gL, dry gR) as DiffVox computes them."""
+    m = dict(DEFAULT_MIX, **params.get("mix", {}))
+    angle = (m["dry_pan"] + 100) / 200 * math.pi * 0.5
+    return m["send"], math.cos(angle) * math.sqrt(2), math.sin(angle) * math.sqrt(2)
+
+
+def mix_words(params):
+    """The MIX section of the payload (MIX_WORDS words)."""
+    w = [to_q(c, what=f"MIX.{n}") for c, n in zip(mix_float(params), ("send", "dry_gL", "dry_gR"))]
+    return w + [0] * (OFFSETS["MIX"][1] - len(w))
+
+
 def float_coefs(params):
     """Unquantised coefficients for the C model's float reference, in its file order:
-    30 PEQ values, then D, the 5 delay filter values and the 4 delay gains."""
+    30 PEQ values, then D, the 5 delay filter values, the 4 delay gains and the 2 dry gains."""
     D, bq, gains = delay_float(params)
-    return [c for b in peq_float(params) for c in b] + [D] + list(bq) + list(gains)
+    _, gl, gr = mix_float(params)
+    return [c for b in peq_float(params) for c in b] + [D] + list(bq) + list(gains) + [gl, gr]
 
 
 # ============================================================================================
@@ -226,7 +247,8 @@ def float_coefs(params):
 #  UNTESTED here (needs torch + the DiffVox repo, which are on the Pi). The module order is
 #  that of presets/fx_config.yaml: 0 Peak, 1 Peak, 2 LowShelf, 3 HighShelf, 4 LowPass,
 #  5 HighPass, 6 CompressorExpander, 7 SendFXsAndSum(delay, FDN), so the delay is
-#  fx[7].effects[0] (RealTimeDelay, with its LowPass in .eq and Panning in .odd_pan/.even_pan).
+#  fx[7].effects[0] (RealTimeDelay, with its LowPass in .eq and Panning in .odd_pan/.even_pan);
+#  fx[7].pan is the dry signal's Panning and fx[7].params.sends_0 the delay-to-FDN send.
 # ============================================================================================
 
 
@@ -252,7 +274,8 @@ def params_from_fx(fx, fs=44100):
             "lp": {"freq": v(dly.eq.params.freq), "Q": v(dly.eq.params.Q)},
             "odd_pan": pan(dly.odd_pan), "even_pan": pan(dly.even_pan),
         },
-        # TODO: "comp" from fx[6], "fdn"/"mix" from fx[7], when the RTL has them.
+        "mix": {"dry_pan": pan(fx[7].pan), "send": v(fx[7].params.sends_0[0])},
+        # TODO: "comp" from fx[6], "fdn" from fx[7].effects[1], when the RTL has them.
     }
 
 
@@ -274,7 +297,9 @@ def build_words(params):
             words[o + 5 * i + j] = to_q(c, what=f"{names[i]}.{'b0 b1 b2 a1 a2'.split()[j]}")
     o, n = OFFSETS["DELAY"]
     words[o:o + n] = delay_words(params)
-    # TODO: COMP, FDN_*, MIX. Until then they're sent as zeros and ignored by the RTL.
+    o, n = OFFSETS["MIX"]
+    words[o:o + n] = mix_words(params)
+    # TODO: COMP, FDN_*. Until then they're sent as zeros and ignored by the RTL.
     return words
 
 

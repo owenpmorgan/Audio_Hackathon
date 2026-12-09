@@ -6,10 +6,10 @@
 //  - Checks: config done without error, MCLK ~11.2896 MHz, SCLK = MCLK/4, 64 SCLK per LRCK frame.
 //  - Phase 1, bypass (sw0 = 1): the D/A receives the A/D samples unchanged, in order and on the
 //    right channel; this also measures the latency used by the later phases.
-//  - Phase 2, effects on with the power-up coefficients (PEQ passthrough, delay of 1 sample
-//    with unity gains): L = R = (L+R)/2 of the previous A/D frame.
+//  - Phase 2, effects on with the power-up coefficients (PEQ passthrough, delay silent, dry
+//    path at 1.0): L = R = (L+R)/2.
 //  - Phase 3, a coefficient frame over the UART (sim/tb/diffvox_test_frame.v, PEQ gain -1.0,
-//    same 1-sample delay): ACK 0x06, frames_ok = 1, then L = R = -(L+R)/2 of the previous frame.
+//    delay silent, dry 1.0): ACK 0x06, frames_ok = 1, then L = R = -(L+R)/2.
 // fpga.py treats the run as passed only if "TEST PASSED" is printed and no Error/Fatal occurs.
 module tb_top;
     localparam integer MAX_FRAMES   = 1024;
@@ -166,8 +166,8 @@ module tb_top;
 
     // ------------------------------------------------------------------ DiffVox expectations
     // (L+R)/2 as diffvox_axis computes it (floor), and the -1.0 gain of the test frame
-    // (-2^23 saturates to 2^23 - 1 in biquad_cascade). Both effects phases run the delay at
-    // D = 1, so D/A frame jj carries the result for A/D frame jj + offset - 1.
+    // (-2^23 saturates to 2^23 - 1 in biquad_cascade). Both effects phases use only the dry
+    // path (gain 1.0), so D/A frame jj carries the result for A/D frame jj + offset.
     function [23:0] mono(input integer n);
         reg [23:0] l, r;
         reg signed [24:0] t;
@@ -183,21 +183,21 @@ module tb_top;
     endfunction
 
     // Check FX_FRAMES D/A frames from first_j on, at the latency measured in phase 1.
-    // mode 1: L = R = mono, mode 2: L = R = -mono, both of the previous A/D frame.
+    // mode 1: L = R = mono, mode 2: L = R = -mono.
     task check_fx_window(input integer first_j, input integer mode, input [8*48-1:0] what);
         integer jj, ok, bad;
         reg [23:0] e;
         begin
             ok = 0; bad = 0;
             for (jj = first_j; jj < first_j + FX_FRAMES; jj = jj + 1) begin
-                e = (mode == 1) ? mono(jj + offset - 1) : neg_sat(mono(jj + offset - 1));
+                e = (mode == 1) ? mono(jj + offset) : neg_sat(mono(jj + offset));
                 if (dac_l[jj] == e && dac_r[jj] == e) begin
                     ok = ok + 1;
                 end else begin
                     bad = bad + 1;
                     if (bad <= 5)
                         $display("frame %0d (A/D %0d) mismatch, mode %0d: got L=%06h R=%06h exp %06h", jj,
-                                 jj + offset - 1, mode, dac_l[jj], dac_r[jj], e);
+                                 jj + offset, mode, dac_l[jj], dac_r[jj], e);
                 end
             end
             $display("%0s: D/A frames %0d..%0d, %0d matched, %0d mismatched", what, first_j,
@@ -304,12 +304,12 @@ module tb_top;
         check(found && -offset <= MAX_LATENCY, "passthrough latency within MAX_LATENCY frames");
         check(mismatched == 0, "every frame after lock matches (order, channel, data)");
 
-        // Phase 2: effects on, power-up coefficients (PEQ passthrough, 1-sample delay)
-        // -> L = R = (L+R)/2, one frame late
+        // Phase 2: effects on, power-up coefficients (PEQ passthrough, dry 1.0, delay silent)
+        // -> L = R = (L+R)/2
         sw0 = 1'b0;
         d0 = dac_frames + MAX_LATENCY + 4;
         wait (dac_frames >= d0 + FX_FRAMES);
-        check_fx_window(d0, 1, "effects on, power-up: L = R = (L+R)/2 [n-1]");
+        check_fx_window(d0, 1, "effects on, power-up: L = R = (L+R)/2");
 
         // Phase 3: load the -1.0 gain frame over the UART
         check(dut.frames_ok == 16'd0, "no coefficient frame before phase 3");
@@ -324,7 +324,7 @@ module tb_top;
         check(dut.frames_ok == 16'd1, "frames_ok = 1 after the frame");
         d0 = dac_frames + MAX_LATENCY + 4;
         wait (dac_frames >= d0 + FX_FRAMES);
-        check_fx_window(d0, 2, "loaded frame: L = R = -(L+R)/2 [n-1]");
+        check_fx_window(d0, 2, "loaded frame: L = R = -(L+R)/2");
 
         finish_test;
     end

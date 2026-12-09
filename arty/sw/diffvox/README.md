@@ -1,14 +1,14 @@
 # DiffVox host side (Raspberry Pi)
 
 Tools that turn DiffVox effect parameters into the coefficient frame the FPGA loads over the
-USB-UART, plus the bit-exact C reference model of the hardware (PEQ and ping-pong delay).
+USB-UART, plus the bit-exact C reference model of the hardware (PEQ, ping-pong delay and mix).
 Originally from the DiffVox_FPGA hackathon project.
 
 | File | Contents |
 |---|---|
-| [diffvox_pack.py](diffvox_pack.py) | parameters (physical units) → PEQ biquad coefficients (RBJ, as DiffVox) and delay words → Q4.28 words → frame; sends it and waits for the ACK. `LAYOUT` in this file is the single source of truth for the word map. |
-| [example_params.json](example_params.json) | example PEQ and delay settings, also used by the testbenches |
-| [diffvox_model.c](diffvox_model.c) | bit-exact fixed-point model of `src/hdl/diffvox` (`biquad_cascade` → `pingpong_delay`), plus a float reference whose delay is DiffVox's `rt_delay` |
+| [diffvox_pack.py](diffvox_pack.py) | parameters (physical units) → PEQ biquad coefficients (RBJ, as DiffVox), delay and mix words → Q4.28 words → frame; sends it and waits for the ACK. `LAYOUT` in this file is the single source of truth for the word map. |
+| [example_params.json](example_params.json) | example PEQ, delay and mix settings, also used by the testbenches |
+| [diffvox_model.c](diffvox_model.c) | bit-exact fixed-point model of `src/hdl/diffvox` (`biquad_cascade` → `pingpong_delay` → `dry_mix`), plus a float reference whose delay is DiffVox's `rt_delay` and whose mix is `SendFXsAndSum` |
 
 ## Sending coefficients
 
@@ -24,15 +24,17 @@ On the board, LD0 (green) toggles with every accepted frame. With SW0 on (LD1 bl
 effects are bypassed whatever the coefficients are.
 
 Parameters are physical values. Anything missing takes DiffVox's defaults (a neutral EQ; delay
-400 ms, feedback 0.1, gain 0.1, feedback low-pass 8 kHz Q 0.707, both pans centred):
+400 ms, feedback 0.1, gain 0.1, feedback low-pass 8 kHz Q 0.707, both pans centred; dry pan
+centred, send 0.01):
 
 ```json
 { "fs": 44100,
   "peq": { "pk1": {"freq": 350, "gain": -4.0, "Q": 1.2}, "pk2": {"freq": 3200, "gain": 3.5, "Q": 0.9},
            "ls": {"freq": 110, "gain": 4.0}, "hs": {"freq": 7000, "gain": 5.0},
            "lp": {"freq": 16000, "Q": 0.707}, "hp": {"freq": 18, "Q": 0.707} },
-  "delay": { "delay_ms": 120, "feedback": 0.45, "gain": 0.35, "lp": {"freq": 5000, "Q": 0.9},
-             "odd_pan": -60, "even_pan": 70 } }
+  "delay": { "delay_ms": 120, "feedback": 0.45, "gain": 0.25, "lp": {"freq": 5000, "Q": 0.9},
+             "odd_pan": -60, "even_pan": 70 },
+  "mix": { "dry_pan": -10, "send": 0.05 } }
 ```
 
 Delay parameters follow DiffVox's `RealTimeDelay`: `delay_ms` (100-1000 in DiffVox),
@@ -42,9 +44,18 @@ lines hold 22050 samples (500 ms), so `D = round(fs * delay_ms / 1000)` is clamp
 4410-22050 samples with a warning. With feedback near 1 and a resonant low-pass the loop gain
 can exceed 1; DiffVox's float model then blows up, the hardware saturates.
 
+The mix follows DiffVox's `SendFXsAndSum` (`pan_direct` and `cross_send` on, as in
+`presets/rt_config.yaml`): output = Panning(x) + delay(x) + FDN(x + send · delay(x)), with x the
+PEQ output (the compressor's, once it exists). `dry_pan` is the dry signal's pan on the same
+-100..100 scale; at the centre both channels get the dry signal at 1.0, as in DiffVox, where
+the dry signal is always present. `send` (0-1) feeds the delay into the FDN; it is sent now
+but only used once the FDN exists. The output saturates at full scale: a loud input with EQ
+boost, dry and echoes can clip, where DiffVox's float output would just exceed 1.0.
+
 From DiffVox's regression model, `params_from_fx(fx)` reads the same values out of a loaded
 DiffVox `fx` module (see the comments in `diffvox_pack.py`; untested, needs torch and the DiffVox
-repo on the Pi; the delay is `fx[7].effects[0]`). Coefficients outside Q4.28 (about +18 dB of
+repo on the Pi; the delay is `fx[7].effects[0]`, the dry pan `fx[7].pan` and the send
+`fx[7].params.sends_0`). Coefficients outside Q4.28 (about +18 dB of
 peak/shelf boost) are saturated with a warning.
 
 ## Frame format (UART 921600 8N1, little-endian)
@@ -72,7 +83,7 @@ peak/shelf boost) are saturated with a warning.
 | FDN_U | 36 | FDN 6×6 feedback matrix | not yet |
 | FDN_FIR | 582 | 6 attenuation FIRs × 97 taps | not yet |
 | FDN_EQ | 20 | reverb post-EQ, 4 biquads | not yet |
-| MIX | 8 | send gain, dry pan, ... | not yet |
+| MIX | 8 | dry pan gains and FDN send, see below | yes (send: when the FDN exists) |
 
 DELAY words (one sample of the delay is described in the header of
 [diffvox_model.c](diffvox_model.c)):
@@ -86,8 +97,22 @@ DELAY words (one sample of the delay is described in the header of
 
 outL = gLO·yL + gLE·yR and outR = gRO·yL + gRE·yR, where yL and yR are the two lines' outputs
 (the odd and even echoes). A new D keeps the line contents; the read pointer wraps to 0 if it
-is past the new end. At power-up the RTL runs with D = 1, no feedback and gLO = gRO = 1.0, so
-both outputs are the PEQ output one sample late.
+is past the new end.
+
+MIX words:
+
+| Word | Contents |
+|---|---|
+| 0 | send, delay to FDN (Q4.28), DiffVox's `sends_0` |
+| 1-2 | dry gains gDL, gDR (Q4.28): √2·cos, √2·sin of (dry_pan + 100) / 200 · π/2, 1.0 each at the centre |
+| 3-7 | reserved, 0 |
+
+L = sat24(floor(gDL·x) + delay outL), R = sat24(floor(gDR·x) + delay outR).
+
+At power-up, before any frame, the RTL runs with the PEQ passthrough, the delay silent (all
+gains 0) and the dry gains at 1.0, so both outputs equal the input, with no added latency.
+To hear the voice without echoes, send `"delay": {"gain": 0}`; the dry path carries it. Don't
+route the voice through the delay as well, or it is doubled.
 
 ## Changing the word map or the model
 
@@ -95,9 +120,10 @@ both outputs are the PEQ output one sample late.
 2. Regenerate the RTL package:
    `python3 diffvox_pack.py --emit-vhdl ../../src/hdl/diffvox/coef_map_pkg.vhd`
 3. Regenerate the test vectors from the repository root: `python3 sim/gen_diffvox_vectors.py`
-   (needs `gcc`; add `--diffvox PATH` to also check the C model's float delay against a DiffVox
-   checkout's `rt_delay`, which needs numpy).
-4. Run `./fpga.py sim tb_pingpong_delay`, `./fpga.py sim tb_diffvox_core` and `./fpga.py sim`.
+   (needs `gcc`; add `--diffvox PATH` to also check the C model's float delay and mix against a
+   DiffVox checkout's `rt_delay` and dry path, which needs numpy).
+4. Run `./fpga.py sim tb_pingpong_delay`, `./fpga.py sim tb_dry_mix`,
+   `./fpga.py sim tb_diffvox_core` and `./fpga.py sim`.
 
 To try the C model on its own:
 

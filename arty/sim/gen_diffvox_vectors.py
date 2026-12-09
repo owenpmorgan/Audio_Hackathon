@@ -4,14 +4,17 @@
 fpga.py sim compiles HDL only and runs inside build/, so test data is emitted as HDL:
 
   sim/tb/diffvox_vectors_pkg.vhd   frame for sw/diffvox/example_params.json, the C model's test
-                                   input and its bit-exact expected L/R output (PEQ -> delay)
-                                   (tb_diffvox_core)
+                                   input and its bit-exact expected L/R output (PEQ -> delay ->
+                                   mix) (tb_diffvox_core)
   sim/tb/pingpong_vectors_pkg.vhd  delay-engine unit test: coefficient segments (small D, D
                                    changes, clamping, saturation), input and expected L/R
                                    (tb_pingpong_delay)
-  sim/tb/diffvox_test_frame.v      frame with PEQ stage 1 = gain -1.0, stages 2-6 passthrough
-                                   and a 1-sample delay with unity gains, so the effects output
-                                   is exactly -(L+R)/2 one sample late (tb_top)
+  sim/tb/mix_vectors_pkg.vhd       mix unit test: MIX word segments (pans, negative and > 1
+                                   gains), dry/wet inputs including full scale, expected L/R
+                                   (tb_dry_mix)
+  sim/tb/diffvox_test_frame.v      frame with PEQ stage 1 = gain -1.0, stages 2-6 passthrough,
+                                   the delay silent and the dry path at 1.0, so the effects
+                                   output is exactly -(L+R)/2 (tb_top)
 
 Frames come from sw/diffvox/diffvox_pack.py and expected samples from
 sw/diffvox/diffvox_model.c (needs gcc). Rerun after changing either, the word map or the params:
@@ -19,8 +22,8 @@ sw/diffvox/diffvox_model.c (needs gcc). Rerun after changing either, the word ma
     python3 sim/gen_diffvox_vectors.py [n_samples] [--diffvox PATH]
 
 --diffvox PATH (a DiffVox checkout) also runs DiffVox's own rt_delay (modules/rt.py, taken out
-with ast so only numpy is needed, not numba/torch) on the C model's float delay input and
-checks the C model's float delay against it.
+with ast so only numpy is needed, not numba/torch) on the C model's float PEQ output, adds the
+panned dry signal as SendFXsAndSum does, and checks the C model's float output against it.
 """
 import argparse
 import ast
@@ -53,6 +56,7 @@ def int_list(values, per_line=12):
 def build_model(td):
     exe = td / "diffvox_model"
     subprocess.run(["gcc", "-O2", "-Wall", f"-DDELAY_BASE={dp.OFFSETS['DELAY'][0]}",
+                    f"-DMIX_BASE={dp.OFFSETS['MIX'][0]}",
                     f"-DDELAY_MAX_SAMPLES={dp.DELAY_MAX_SAMPLES}",
                     "-o", str(exe), str(SW / "diffvox_model.c"), "-lm"], check=True)
     return exe
@@ -123,8 +127,51 @@ def delay_model(exe, td, segs):
     return read_pairs(td / "dexp.txt")
 
 
+def mix_segments():
+    """(MIX words, [(dry, wet_l, wet_r)]) per segment of the mix unit test."""
+    rnd = random.Random(2)
+    FS_MAX, FS_MIN = (1 << 23) - 1, -(1 << 23)
+
+    def words(gl, gr, send=0.01):
+        w = [dp.to_q(send), dp.to_q(gl), dp.to_q(gr)]
+        return w + [0] * (dp.OFFSETS["MIX"][1] - len(w))
+
+    def pan(p):
+        a = (p + 100) / 200 * math.pi * 0.5
+        return math.cos(a) * math.sqrt(2), math.sin(a) * math.sqrt(2)
+
+    def rand(n, dry_amp, wet_amp):
+        return [(rnd.randint(-dry_amp, dry_amp), rnd.randint(-wet_amp, wet_amp),
+                 rnd.randint(-wet_amp, wet_amp)) for _ in range(n)]
+
+    edges = [(FS_MAX, FS_MAX, FS_MAX), (FS_MIN, FS_MIN, FS_MIN), (FS_MAX, FS_MIN, FS_MAX),
+             (FS_MIN, FS_MAX, FS_MIN), (-1, 0, 0), (1, 0, 0), (-3, -1, 1), (0, FS_MAX, FS_MIN)]
+    return [
+        (words(*pan(0)), rand(60, 4_000_000, 2_000_000) + edges),            # centre: 1.0 / 1.0
+        (words(*pan(-35), send=0.2), rand(60, 4_000_000, 2_000_000) + edges),
+        (words(*pan(-100)), rand(30, 6_000_000, 3_000_000) + edges),         # hard left: sqrt2 / 0
+        (words(*pan(100)), rand(30, 6_000_000, 3_000_000) + edges),          # hard right
+        (words(0.5, -0.75), rand(40, 8_000_000, 4_000_000) + edges),          # floor of negatives
+        (words(3.5, -7.9), rand(80, 8_000_000, 8_000_000) + edges),           # saturates both ways
+        (words(0.0, 0.0), rand(20, 8_000_000, 8_000_000) + edges),            # wet only
+    ]
+
+
+def mix_model(exe, td, segs):
+    lines = []
+    for w, xs in segs:
+        lines.append("m " + " ".join(str(v) for v in w))
+        lines += [f"x {d} {l} {r}" for d, l, r in xs]
+    (td / "mscript.txt").write_text("\n".join(lines) + "\n")
+    r = subprocess.run([str(exe), "mix", str(td / "mscript.txt"), str(td / "mexp.txt")],
+                       check=True, capture_output=True, text=True)
+    print(r.stdout.strip())
+    return read_pairs(td / "mexp.txt")
+
+
 def diffvox_check(path, params, flt):
-    """Run DiffVox's rt_delay on the C model's float delay input; compare with its float output."""
+    """DiffVox's SendFXsAndSum without the FDN, Panning(x) + RealTimeDelay(x), on the C model's
+    float PEQ output x; compare with the C model's float output."""
     import numpy as np
     src = (Path(path) / "modules" / "rt.py").read_text()
     fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "rt_delay")
@@ -140,9 +187,11 @@ def diffvox_check(path, params, flt):
     amp = lambda pan: np.array([math.cos((pan + 100) / 200 * math.pi / 2),
                                 math.sin((pan + 100) / 200 * math.pi / 2)]) * math.sqrt(2)
     out = d["gain"] * (np.outer(amp(d["odd_pan"]), y[0]) + np.outer(amp(d["even_pan"]), y[1]))
+    m = dict(dp.DEFAULT_MIX, **params.get("mix", {}))
+    out += np.outer(amp(m["dry_pan"]), a[:, 0])                     # pan_direct dry path
     err = np.max(np.abs(out - a[:, 1:].T))
     peak = np.max(np.abs(out))
-    print(f"DiffVox rt_delay cross-check: max |C float - DiffVox| = {err:.3g} (peak {peak:.3g})")
+    print(f"DiffVox cross-check (Panning + rt_delay): max |C float - DiffVox| = {err:.3g} (peak {peak:.3g})")
     if not err <= 1e-9 * max(peak, 1.0):
         sys.exit("DiffVox cross-check FAILED")
 
@@ -210,15 +259,58 @@ end package;
     print(f"wrote {path.relative_to(ROOT)}")
 
 
+def write_mix_pkg(segs, yl, yr):
+    path = OUT / "mix_vectors_pkg.vhd"
+    nw = dp.OFFSETS["MIX"][1]
+    coefs = [v for w, _ in segs for v in w]
+    ends, n = [], 0
+    for _, xs in segs:
+        n += len(xs)
+        ends.append(n)
+    x = [t for _, xs in segs for t in xs]
+    path.write_text(f"""-- mix_vectors_pkg.vhd - {HEADER}
+-- Test vectors for tb_dry_mix: segment s loads SEG_COEFS(s*{nw} .. s*{nw}+{nw - 1}) (MIX words)
+-- before sample SEG_END(s-1); expected L/R from sw/diffvox/diffvox_model.c (mix mode).
+package mix_vectors_pkg is
+    type int_array is array (natural range <>) of integer;
+    constant N_SEGS    : natural := {len(segs)};
+    constant SEG_WORDS : natural := {nw};
+    constant SEG_COEFS : int_array(0 to {len(coefs) - 1}) := (
+{int_list(coefs, 8)}
+    );
+    constant SEG_END : int_array(0 to {len(ends) - 1}) := (
+{int_list(ends)}
+    );
+    constant N_SAMPLES : natural := {len(x)};
+    constant VEC_DRY : int_array(0 to {len(x) - 1}) := (
+{int_list([t[0] for t in x])}
+    );
+    constant VEC_WET_L : int_array(0 to {len(x) - 1}) := (
+{int_list([t[1] for t in x])}
+    );
+    constant VEC_WET_R : int_array(0 to {len(x) - 1}) := (
+{int_list([t[2] for t in x])}
+    );
+    constant VEC_L : int_array(0 to {len(yl) - 1}) := (
+{int_list(yl)}
+    );
+    constant VEC_R : int_array(0 to {len(yr) - 1}) := (
+{int_list(yr)}
+    );
+end package;
+""")
+    print(f"wrote {path.relative_to(ROOT)}")
+
+
 def write_verilog_frame(frame):
     path = OUT / "diffvox_test_frame.v"
     cases = "\n".join(f"            {i}: data = 8'h{b:02X};" for i, b in enumerate(frame))
     path.write_text(f"""`timescale 1ns / 1ps
 // diffvox_test_frame.v - {HEADER}
 // Coefficient frame (sw/diffvox/diffvox_pack.py build_frame) with PEQ stage 1 = gain -1.0
-// (b0 = -1.0), stages 2-6 passthrough, and the delay at D = 1, no feedback, gLO = gRO = 1.0,
-// so diffvox_core outputs exactly -x one sample late on both channels (x = -2^23 saturates to
-// 2^23 - 1). Combinational ROM: data = byte idx of the frame, len = frame length.
+// (b0 = -1.0), stages 2-6 passthrough, the delay silent (D = 1, all gains 0) and the dry path
+// at 1.0 on both channels, so diffvox_core outputs exactly -x on both channels (x = -2^23
+// saturates to 2^23 - 1). Combinational ROM: data = byte idx of the frame, len = frame length.
 module diffvox_test_frame (
     input  wire [15:0] idx,
     output reg  [7:0]  data,
@@ -251,21 +343,24 @@ def main():
         x, yl, yr, flt = chain_model(exe, td, words, params, a.n)
         segs = delay_segments()
         dl, dr = delay_model(exe, td, segs)
+        msegs = mix_segments()
+        ml, mr = mix_model(exe, td, msegs)
     if a.diffvox:
         diffvox_check(a.diffvox, params, flt)
 
     write_core_pkg(dp.build_frame(words), x, yl, yr)
     write_delay_pkg(segs, dl, dr)
+    write_mix_pkg(msegs, ml, mr)
 
     o, _ = dp.OFFSETS["PEQ"]
     inv = [0] * dp.TOTAL_WORDS
     for stage in range(6):
         inv[o + 5 * stage] = ONE
     inv[o] = -ONE
-    o, _ = dp.OFFSETS["DELAY"]
-    inv[o] = 1
-    inv[o + 6] = ONE
-    inv[o + 8] = ONE
+    inv[dp.OFFSETS["DELAY"][0]] = 1
+    o, _ = dp.OFFSETS["MIX"]
+    inv[o + 1] = ONE
+    inv[o + 2] = ONE
     write_verilog_frame(dp.build_frame(inv))
 
 
